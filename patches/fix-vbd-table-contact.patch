@@ -1,0 +1,67 @@
+diff --git a/newton/examples/cloth/example_cloth_franka.py b/newton/examples/cloth/example_cloth_franka.py
+index 1111111..2222222 100644
+--- a/newton/examples/cloth/example_cloth_franka.py
++++ b/newton/examples/cloth/example_cloth_franka.py
+@@ -309,11 +309,28 @@ class Example:
+         self.joint_q_cpu = self.model.joint_q.numpy().copy()
+         self.target_joint_qd_cpu = np.zeros(self.model.joint_dof_count, dtype=np.float32)
+ 
+-        # separate pipelines
+-        self.vbd_contact_margin = self.cloth_body_contact_margin
+-        # --- VBD layer fix (4/4): reduce table over-squeeze in vbd_only
++        # separate pipelines
++        # Keep VBD body-contact margin at or above particle radius; otherwise
++        # table contacts can churn and disappear in vbd_only mode.
++        self.vbd_contact_margin = max(self.cloth_body_contact_margin, self.cloth_particle_radius + 0.02)
+         if self.solver_mode == "vbd_only":
+-            self.vbd_contact_margin = min(self.vbd_contact_margin, 0.16)
++            self.vbd_contact_margin = max(self.vbd_contact_margin, 0.24)
+ 
+         self.collision_pipeline_vbd = newton.CollisionPipeline(
+             self.model,
+             soft_contact_margin=self.vbd_contact_margin,
+         )
+         self.contacts_vbd = self.collision_pipeline_vbd.contacts()
++
++        # vbd_only safeguard: when dense cloth settles on the table, contact
++        # count can momentarily collapse to 0 due to narrow broad-phase margin.
++        # Build a wider fallback pipeline and switch only on 0-contact frames.
++        self.vbd_fallback_contact_margin = self.vbd_contact_margin
++        self.collision_pipeline_vbd_fallback = None
++        self.contacts_vbd_fallback = None
++        if self.solver_mode == "vbd_only":
++            self.vbd_fallback_contact_margin = max(self.vbd_contact_margin, 0.32)
++            if self.vbd_fallback_contact_margin > self.vbd_contact_margin + 1.0e-6:
++                self.collision_pipeline_vbd_fallback = newton.CollisionPipeline(
++                    self.model,
++                    soft_contact_margin=self.vbd_fallback_contact_margin,
++                )
++                self.contacts_vbd_fallback = self.collision_pipeline_vbd_fallback.contacts()
+@@ -357,6 +374,8 @@ class Example:
+             particle_rest_shape_contact_exclusion_radius=0.5,
+             particle_vertex_contact_buffer_size=64,
+             particle_edge_contact_buffer_size=96,
+-            particle_collision_detection_interval=1,
++            particle_collision_detection_interval=-1,
++            rigid_body_contact_buffer_size=128,
++            rigid_body_particle_contact_buffer_size=512,
+             rigid_contact_k_start=self.soft_contact_ke,
+         )
+@@ -744,9 +763,24 @@ class Example:
+             col_start = time.perf_counter()
+             if self.current_frame_solver_name == "xpbd":
+                 self.collision_pipeline_xpbd.collide(self.state_0, self.contacts_xpbd)
+                 active_contacts = self.contacts_xpbd
+             else:
+                 self.collision_pipeline_vbd.collide(self.state_0, self.contacts_vbd)
+                 active_contacts = self.contacts_vbd
++                if (
++                    self.collision_pipeline_vbd_fallback is not None
++                    and self.contacts_vbd_fallback is not None
++                    and int(active_contacts.soft_contact_count.numpy()[0]) == 0
++                ):
++                    self.collision_pipeline_vbd_fallback.collide(self.state_0, self.contacts_vbd_fallback)
++                    if int(self.contacts_vbd_fallback.soft_contact_count.numpy()[0]) > 0:
++                        active_contacts = self.contacts_vbd_fallback
+             col_end = time.perf_counter()
+             self.perf_timers["collision"] += (col_end - col_start) * 1000.0
