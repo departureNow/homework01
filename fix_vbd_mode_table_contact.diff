@@ -1,0 +1,54 @@
+diff --git a/newton/examples/cloth/example_cloth_franka.py b/newton/examples/cloth/example_cloth_franka.py
+--- a/newton/examples/cloth/example_cloth_franka.py
++++ b/newton/examples/cloth/example_cloth_franka.py
+@@ -118,6 +118,13 @@ class Example:
+         self.robot_contact_mu = 0.2
+         self.self_contact_friction = 0.0
+ 
++        # Stable floor for vbd_only table contact (cm scale).
++        self.vbd_only_particle_radius_cm = 0.30
++        self.vbd_only_contact_margin_cm = 0.36
++        self.vbd_only_soft_contact_ke = 4.0e3
++        self.vbd_only_soft_contact_kd = 8.0e-2
++        self.vbd_only_self_contact_friction = 0.25
++
+         if self.enable_xpbd_contact_fix:
+             self.cloth_particle_radius = 0.20
+             self.cloth_body_contact_margin = 0.20
+@@ -136,6 +143,14 @@ class Example:
+             self.cloth_particle_radius = max(self.cloth_particle_radius, 0.22)
+             print("[VBD CONTACT FIX] enabled for modes using VBD")
+ 
++        # IMPORTANT:
++        # shrinking VBD margin too far (e.g. 0.16cm) can make table contacts
++        # disappear in vbd_only mode.
++        if self.solver_mode == "vbd_only":
++            self.cloth_particle_radius = max(self.cloth_particle_radius, self.vbd_only_particle_radius_cm)
++            self.cloth_body_contact_margin = max(self.cloth_body_contact_margin, self.vbd_only_contact_margin_cm)
++            self.soft_contact_ke = max(self.soft_contact_ke, self.vbd_only_soft_contact_ke)
++            self.soft_contact_kd = max(self.soft_contact_kd, self.vbd_only_soft_contact_kd)
++            self.self_contact_friction = max(self.self_contact_friction, self.vbd_only_self_contact_friction)
++
+         # cloth elasticity
+         self.spring_ke = 1500.0
+         self.spring_kd = 0.005
+@@ -284,9 +299,8 @@ class Example:
+         # separate pipelines
+         self.vbd_contact_margin = self.cloth_body_contact_margin
+         # --- VBD layer fix (4/4): reduce table over-squeeze in vbd_only
+-        if self.solver_mode == "vbd_only":
+-            self.vbd_contact_margin = min(self.vbd_contact_margin, 0.16)
++        self.vbd_contact_margin = max(self.vbd_contact_margin, self.vbd_only_contact_margin_cm)
+ 
+         self.collision_pipeline_vbd = newton.CollisionPipeline(
+             self.model,
+@@ -722,9 +736,8 @@ class Example:
+             # xpbd stabilizer
+             if (
+-                self.current_frame_solver_name == "xpbd"
+-                and self.enable_table_contact_hold
++                self.enable_table_contact_hold
++                and self.current_frame_solver_name in ("xpbd", "vbd")
+                 and self.enable_table_collision
+                 and self.model.particle_count > 0
+             ):
