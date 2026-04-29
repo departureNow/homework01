@@ -1,0 +1,101 @@
+diff --git a/example_cloth_franka.py b/example_cloth_franka.py
+index 1111111..2222222 100644
+--- a/example_cloth_franka.py
++++ b/example_cloth_franka.py
+@@
+-        # --- VBD layer fix (4/4): reduce table over-squeeze in vbd_only
+-        if self.solver_mode == "vbd_only":
+-            self.vbd_contact_margin = min(self.vbd_contact_margin, 0.16)
++        # Keep VBD contact margin >= particle radius.
++        # If margin is too small, cloth-table contacts can intermittently disappear.
++        if self.solver_mode == "vbd_only":
++            self.vbd_contact_margin = max(self.vbd_contact_margin, self.cloth_particle_radius, 0.22)
+@@
+-            if self.model.particle_count > 1 and self.model.particle_grid is not None:
+-                if float(self.model.particle_max_radius) <= 0.0:
+-                    self.model.particle_max_radius = self.cloth_particle_radius
++            if self.model.particle_count > 1 and self.model.particle_grid is not None:
++                # Keep search radius aligned with active collision margin in VBD mode.
++                # This avoids missing cloth-rigid pairs near the table edge.
++                min_search_radius = self.cloth_particle_radius
++                if self.current_frame_solver_name == "vbd":
++                    min_search_radius = max(min_search_radius, self.vbd_contact_margin)
++                if float(self.model.particle_max_radius) < min_search_radius:
++                    self.model.particle_max_radius = min_search_radius
+@@
+-            # xpbd stabilizer
+-            if (
+-                self.current_frame_solver_name == "xpbd"
+-                and self.enable_table_contact_hold
+-                and self.enable_table_collision
+-                and self.model.particle_count > 0
+-            ):
++            # table-contact stabilizer:
++            # apply to XPBD as before, and also to VBD to prevent cloth-table
++            # contact dropout around solver-only runs.
++            if self.enable_table_contact_hold and self.enable_table_collision and self.model.particle_count > 0:
+                 soft_cnt = int(active_contacts.soft_contact_count.numpy()[0])
+-
+-                if soft_cnt < self.table_stabilize_contact_low:
+-                    self.table_stabilize_active = True
+-                elif soft_cnt > self.table_stabilize_contact_high:
+-                    self.table_stabilize_active = False
+-
+-                use_stabilizer = self.table_stabilize_active or (
+-                    self.frames_since_solver_switch < self.solver_switch_warmup_frames
+-                )
+-
+-                if use_stabilizer:
+-                    wp.launch(
+-                        stabilize_particles_near_table,
+-                        dim=self.model.particle_count,
+-                        inputs=[
+-                            self.state_1.particle_q,
+-                            self.state_1.particle_qd,
+-                            self.model.particle_flags,
+-                            self.table_pos_cm,
+-                            float(self.table_hx_cm),
+-                            float(self.table_hy_cm),
+-                            float(self.table_hz_cm),
+-                            float(self.table_min_clearance_cm),
+-                            float(self.table_detach_band_cm),
+-                            float(self.table_max_up_vz_cm_s),
+-                            float(self.table_max_down_vz_cm_s),
+-                        ],
+-                    )
++                if self.current_frame_solver_name == "xpbd":
++                    if soft_cnt < self.table_stabilize_contact_low:
++                        self.table_stabilize_active = True
++                    elif soft_cnt > self.table_stabilize_contact_high:
++                        self.table_stabilize_active = False
++
++                    use_stabilizer = self.table_stabilize_active or (
++                        self.frames_since_solver_switch < self.solver_switch_warmup_frames
++                    )
++                    detach_band = float(self.table_detach_band_cm)
++                    max_down_vz = float(self.table_max_down_vz_cm_s)
++                else:
++                    # VBD path: keep a lighter always-on clamp around the table
++                    # to avoid transient contact loss without over-constraining cloth.
++                    use_stabilizer = True
++                    detach_band = float(self.table_detach_band_cm) * 1.25
++                    max_down_vz = min(float(self.table_max_down_vz_cm_s), 80.0)
++
++                if use_stabilizer:
++                    wp.launch(
++                        stabilize_particles_near_table,
++                        dim=self.model.particle_count,
++                        inputs=[
++                            self.state_1.particle_q,
++                            self.state_1.particle_qd,
++                            self.model.particle_flags,
++                            self.table_pos_cm,
++                            float(self.table_hx_cm),
++                            float(self.table_hy_cm),
++                            float(self.table_hz_cm),
++                            float(self.table_min_clearance_cm),
++                            detach_band,
++                            float(self.table_max_up_vz_cm_s),
++                            max_down_vz,
++                        ],
++                    )
